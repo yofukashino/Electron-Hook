@@ -13,6 +13,16 @@ mod env {
 
     pub static MODLOADER_ASAR_PATH: LazyLock<String> = lazy_env!("MODLOADER_ASAR_PATH");
     pub static MODLOADER_LIBRARY_PATH: LazyLock<String> = lazy_env!("MODLOADER_LIBRARY_PATH");
+
+    // The app-<version> folder this process was launched from.
+    pub static CURRENT_APP_FOLDER: LazyLock<Option<String>> = LazyLock::new(|| {
+        std::env::current_exe()
+            .ok()?
+            .parent()?
+            .file_name()?
+            .to_str()
+            .map(|s| s.to_string())
+    });
 }
 
 #[link(name = "dl")]
@@ -73,7 +83,7 @@ fn uv_fs_lstat(
         return UvFsLstatDetour.call(loop_, req, path, buf);
     };
 
-    match crate::paths::redirect_asar_path(path_str, &env::MODLOADER_ASAR_PATH, None) {
+    match crate::paths::redirect_asar_path(path_str, &env::MODLOADER_ASAR_PATH, env::CURRENT_APP_FOLDER.as_deref()) {
         Some(redirect_to) => {
             let redirect_to_c = std::ffi::CString::new(redirect_to).unwrap();
             UvFsLstatDetour.call(loop_, req, redirect_to_c.as_ptr(), buf)
@@ -96,7 +106,7 @@ unsafe extern "C" fn __xstat64(ver: i32, path: *const c_char, out: *mut libc::st
         return ORIGINAL_XSTAT64(ver, path, out);
     };
 
-    match crate::paths::redirect_asar_path(path_str, &env::MODLOADER_ASAR_PATH, None) {
+    match crate::paths::redirect_asar_path(path_str, &env::MODLOADER_ASAR_PATH, env::CURRENT_APP_FOLDER.as_deref()) {
         Some(redirect_to) => {
             let redirect_to_c = std::ffi::CString::new(redirect_to).unwrap();
             ORIGINAL_XSTAT64(ver, redirect_to_c.as_ptr(), out)
@@ -111,19 +121,52 @@ type Open64 = unsafe extern "C" fn(*const c_char, i32, i32) -> i32;
 unsafe extern "C" fn open64(path: *const c_char, flags: i32, mode: i32) -> i32 {
     use std::sync::LazyLock;
 
-    static ORIGINAL_OPENAT64: LazyLock<Open64> = LazyLock::new(|| unsafe {
+    static ORIGINAL_OPEN64: LazyLock<Open64> = LazyLock::new(|| unsafe {
         std::mem::transmute(dlsym(libc::RTLD_NEXT, c"open64".as_ptr()))
     });
 
     let Ok(path_str) = (unsafe { std::ffi::CStr::from_ptr(path) }).to_str() else {
-        return ORIGINAL_OPENAT64(path, flags, mode);
+        return ORIGINAL_OPEN64(path, flags, mode);
     };
 
-    match crate::paths::redirect_asar_path(path_str, &env::MODLOADER_ASAR_PATH, None) {
+    // Only proxy reads. Writes go to the original asar.
+    if !crate::paths::should_proxy_open(flags) {
+        return ORIGINAL_OPEN64(path, flags, mode);
+    }
+
+    match crate::paths::redirect_asar_path(path_str, &env::MODLOADER_ASAR_PATH, env::CURRENT_APP_FOLDER.as_deref()) {
         Some(redirect_to) => {
             let redirect_to_c = std::ffi::CString::new(redirect_to).unwrap();
-            ORIGINAL_OPENAT64(redirect_to_c.as_ptr(), flags, mode)
+            ORIGINAL_OPEN64(redirect_to_c.as_ptr(), flags, mode)
         }
-        None => ORIGINAL_OPENAT64(path, flags, mode),
+        None => ORIGINAL_OPEN64(path, flags, mode),
+    }
+}
+
+type OpenAt64 = unsafe extern "C" fn(i32, *const c_char, i32, i32) -> i32;
+
+#[no_mangle]
+unsafe extern "C" fn openat64(dirfd: i32, path: *const c_char, flags: i32, mode: i32) -> i32 {
+    use std::sync::LazyLock;
+
+    static ORIGINAL_OPENAT64: LazyLock<OpenAt64> = LazyLock::new(|| unsafe {
+        std::mem::transmute(dlsym(libc::RTLD_NEXT, c"openat64".as_ptr()))
+    });
+
+    let Ok(path_str) = (unsafe { std::ffi::CStr::from_ptr(path) }).to_str() else {
+        return ORIGINAL_OPENAT64(dirfd, path, flags, mode);
+    };
+
+    // Only proxy reads. Writes go to the original asar.
+    if !crate::paths::should_proxy_open(flags) {
+        return ORIGINAL_OPENAT64(dirfd, path, flags, mode);
+    }
+
+    match crate::paths::redirect_asar_path(path_str, &env::MODLOADER_ASAR_PATH, env::CURRENT_APP_FOLDER.as_deref()) {
+        Some(redirect_to) => {
+            let redirect_to_c = std::ffi::CString::new(redirect_to).unwrap();
+            ORIGINAL_OPENAT64(dirfd, redirect_to_c.as_ptr(), flags, mode)
+        }
+        None => ORIGINAL_OPENAT64(dirfd, path, flags, mode),
     }
 }

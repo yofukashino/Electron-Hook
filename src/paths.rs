@@ -63,7 +63,7 @@ pub(crate) fn redirect_asar_path(
 
     for sep in ['/', '\\'] {
         let needle = match app_folder {
-            Some(folder) => format!("{folder}\\resources{sep}app.asar"),
+            Some(folder) => format!("{folder}{sep}resources{sep}app.asar"),
             None => format!("resources{sep}app.asar"),
         };
         if path.contains(&needle) {
@@ -74,9 +74,28 @@ pub(crate) fn redirect_asar_path(
     None
 }
 
+/// We don't want to proxy when the updater is running.
+pub(crate) fn should_proxy_open(flags: i32) -> bool {
+    flags & libc::O_CREAT == 0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::redirect_asar_path;
+    use super::{redirect_asar_path, should_proxy_open};
+
+    #[test]
+    fn writes_are_never_proxied() {
+        assert!(!should_proxy_open(libc::O_CREAT));
+        assert!(!should_proxy_open(libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY));
+        assert!(!should_proxy_open(libc::O_CREAT | libc::O_TRUNC));
+    }
+
+    #[test]
+    fn reads_are_proxied() {
+        assert!(should_proxy_open(libc::O_RDONLY));
+        assert!(should_proxy_open(libc::O_RDONLY | libc::O_CLOEXEC));
+        assert!(should_proxy_open(libc::O_RDWR));
+    }
 
     #[test]
     fn maps_original_asar_back_to_app_asar() {
@@ -117,6 +136,29 @@ mod tests {
                 "C:\\Users\\me\\Discord\\app-9.9.9\\resources\\app.asar",
                 "C:\\tmp\\mod.asar",
                 Some("app-1.2.3")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn app_folder_scopes_redirect_on_linux() {
+        // The running app's own folder is redirected…
+        assert_eq!(
+            redirect_asar_path(
+                "/home/u/.config/discordcanary/app-1.0.1599/resources/app.asar",
+                "/tmp/mod.asar",
+                Some("app-1.0.1599")
+            ),
+            Some("/tmp/mod.asar".to_string())
+        );
+
+        // …but a new folder being written by the auto-updater is not.
+        assert_eq!(
+            redirect_asar_path(
+                "/home/u/.config/discordcanary/app-1.0.1626/resources/app.asar",
+                "/tmp/mod.asar",
+                Some("app-1.0.1599")
             ),
             None
         );
