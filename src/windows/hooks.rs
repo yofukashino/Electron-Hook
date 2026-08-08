@@ -34,14 +34,17 @@ mod env {
 
     macro_rules! lazy_env {
         ($name:expr) => {
-            LazyLock::new(|| std::env::var($name).unwrap())
+            LazyLock::new(|| std::env::var($name).unwrap_or_default())
         };
     }
 
     pub static ASAR_PATH: LazyLock<String> = lazy_env!("MODLOADER_ASAR_PATH");
     pub static EXE_PATH: LazyLock<String> = lazy_env!("MODLOADER_EXECUTABLE");
     pub static DLL_PATH: LazyLock<String> = lazy_env!("MODLOADER_LIBRARY_PATH");
-    pub static FOLDER_NAME: LazyLock<String> = lazy_env!("MODLOADER_FOLDER_NAME");
+
+    pub fn folder_name() -> String {
+        std::env::var("MODLOADER_FOLDER_NAME").unwrap_or_default()
+    }
 }
 
 // Import the original functions to be hooked
@@ -67,12 +70,6 @@ mod original {
     pub static mut MoveFileExW: FnPtr = MoveFileExW_ as _;
     pub static mut SetAUMID: FnPtr = SetAUMID_ as _;
     pub static mut uv_fs_lstat: FnPtr = std::ptr::null_mut();
-}
-
-// We need to make sure that our hooks only affect the current version of Discord.
-// Otherwise, the updater might not work!
-fn prefix_file(file_name: &str) -> String {
-    format!("{}\\{}", env::FOLDER_NAME.as_str(), file_name)
 }
 
 macro_rules! error_hooking_msg {
@@ -167,46 +164,45 @@ unsafe extern "C" fn uv_fs_lstat(
 ) -> i32 {
     let uv_fs_lstat: UvFsLstat = transmute(original::uv_fs_lstat);
 
-    let file_name = CStr::from_ptr(path as _);
-    let file_name = file_name.to_str().unwrap();
+    let Ok(file_name) = CStr::from_ptr(path as _).to_str() else {
+        return uv_fs_lstat(_loop, _req, path, _cb);
+    };
 
-    if file_name.contains("resources\\_app.asar") {
-        let redirect_to = file_name.replace("\\_app.asar", "\\app.asar");
-        let redirect_to_c = std::ffi::CString::new(redirect_to.as_str()).unwrap();
-
-        return uv_fs_lstat(_loop, _req, redirect_to_c.as_ptr() as _, _cb);
+    match crate::paths::redirect_asar_path(
+        file_name,
+        &env::ASAR_PATH,
+        Some(env::folder_name().as_str()),
+    ) {
+        Some(redirect_to) => {
+            let redirect_to_c = std::ffi::CString::new(redirect_to).unwrap();
+            uv_fs_lstat(_loop, _req, redirect_to_c.as_ptr() as _, _cb)
+        }
+        None => uv_fs_lstat(_loop, _req, path, _cb),
     }
-    if file_name.contains(&prefix_file("resources\\app.asar")) {
-        let asar_path_cstr = std::ffi::CString::new(env::ASAR_PATH.as_str()).unwrap();
-
-        return uv_fs_lstat(_loop, _req, asar_path_cstr.as_ptr() as _, _cb);
-    }
-    uv_fs_lstat(_loop, _req, path, _cb)
 }
 
 type GetFileAttributesW = unsafe extern "C" fn(LPCWSTR) -> DWORD;
 
 unsafe extern "C" fn get_file_attributes_w(lp_file_name: LPCWSTR) -> DWORD {
-    let file_name = U16CString::from_ptr_str(lp_file_name).to_string().unwrap();
-
     let get_file_attributes_w: GetFileAttributesW = transmute(original::GetFileAttributesW);
 
-    if file_name.contains("resources\\_app.asar") {
-        let redirect_to = file_name.replace("\\_app.asar", "\\app.asar");
-        let redirect_to_c = std::ffi::CString::new(redirect_to.as_str()).unwrap();
-        let redirect_to = U16CString::from_str(redirect_to_c.to_str().unwrap()).unwrap();
+    let Some(file_name) = U16CString::from_ptr_str(lp_file_name).to_string().ok() else {
+        return get_file_attributes_w(lp_file_name);
+    };
 
-        return get_file_attributes_w(redirect_to.as_ptr());
+    match crate::paths::redirect_asar_path(
+        &file_name,
+        &env::ASAR_PATH,
+        Some(env::folder_name().as_str()),
+    ) {
+        Some(redirect_to) => {
+            let redirect_to_c = std::ffi::CString::new(redirect_to).unwrap();
+            let redirect_to = U16CString::from_str(redirect_to_c.to_str().unwrap()).unwrap();
+
+            get_file_attributes_w(redirect_to.as_ptr())
+        }
+        None => get_file_attributes_w(lp_file_name),
     }
-
-    if file_name.contains(&prefix_file("resources\\app.asar")) {
-        let asar_path_cstr = std::ffi::CString::new(env::ASAR_PATH.as_str()).unwrap();
-        let asar_path = U16CString::from_str(asar_path_cstr.to_str().unwrap()).unwrap();
-
-        return get_file_attributes_w(asar_path.as_ptr());
-    }
-
-    get_file_attributes_w(lp_file_name)
 }
 
 type CreateFileW = unsafe extern "C" fn(
@@ -230,15 +226,9 @@ unsafe extern "C" fn create_file_w(
 ) -> HANDLE {
     let create_file_w: CreateFileW = transmute(original::CreateFileW);
 
-    let file_name = U16CString::from_ptr_str(lp_file_name).to_string().unwrap();
-
-    if file_name.contains("resources\\_app.asar") {
-        let redirect_to = file_name.replace("\\_app.asar", "\\app.asar");
-        let redirect_to_c = std::ffi::CString::new(redirect_to.as_str()).unwrap();
-        let redirect_to = U16CString::from_str(redirect_to_c.to_str().unwrap()).unwrap();
-
+    let Some(file_name) = U16CString::from_ptr_str(lp_file_name).to_string().ok() else {
         return create_file_w(
-            redirect_to.as_ptr(),
+            lp_file_name,
             dw_desired_access,
             dw_share_mode,
             lp_security_attributes,
@@ -246,32 +236,37 @@ unsafe extern "C" fn create_file_w(
             dw_flags_and_attributes,
             h_template_file,
         );
-    }
+    };
 
-    if file_name.contains(&prefix_file("resources\\app.asar")) {
-        let asar_path_cstr = std::ffi::CString::new(env::ASAR_PATH.as_str()).unwrap();
-        let asar_path = U16CString::from_str(asar_path_cstr.to_str().unwrap()).unwrap();
+    match crate::paths::redirect_asar_path(
+        &file_name,
+        &env::ASAR_PATH,
+        Some(env::folder_name().as_str()),
+    ) {
+        Some(redirect_to) => {
+            let redirect_to_c = std::ffi::CString::new(redirect_to).unwrap();
+            let redirect_to = U16CString::from_str(redirect_to_c.to_str().unwrap()).unwrap();
 
-        return create_file_w(
-            asar_path.as_ptr(),
+            create_file_w(
+                redirect_to.as_ptr(),
+                dw_desired_access,
+                dw_share_mode,
+                lp_security_attributes,
+                dw_creation_disposition,
+                dw_flags_and_attributes,
+                h_template_file,
+            )
+        }
+        None => create_file_w(
+            lp_file_name,
             dw_desired_access,
             dw_share_mode,
             lp_security_attributes,
             dw_creation_disposition,
             dw_flags_and_attributes,
             h_template_file,
-        );
+        ),
     }
-
-    create_file_w(
-        lp_file_name,
-        dw_desired_access,
-        dw_share_mode,
-        lp_security_attributes,
-        dw_creation_disposition,
-        dw_flags_and_attributes,
-        h_template_file,
-    )
 }
 
 type MoveFileExW = unsafe extern "C" fn(
@@ -288,9 +283,12 @@ unsafe extern "C" fn move_file_ex_w(
 ) -> BOOL {
     let move_file_ex_w: MoveFileExW = transmute(original::MoveFileExW);
 
-    let new_file_name = U16CString::from_ptr_str(lp_new_file_name)
+    let Some(new_file_name) = U16CString::from_ptr_str(lp_new_file_name)
         .to_string()
-        .unwrap();
+        .ok()
+    else {
+        return move_file_ex_w(lp_existing_file_name, lp_new_file_name, dw_flags);
+    };
 
     // MoveFileExW moves _app.asar when we update Discord, so we should update MODLOADER_FOLDER_NAME just in case.
     if new_file_name.contains("\\_app.asar") {
@@ -343,9 +341,23 @@ unsafe extern "C" fn create_process_w(
 ) -> BOOL {
     let create_process_w: CreateProcessW = transmute(original::CreateProcessW);
 
-    let command_line = U16CString::from_ptr_str(lp_command_line)
+    let Some(command_line) = U16CString::from_ptr_str(lp_command_line)
         .to_string()
-        .unwrap();
+        .ok()
+    else {
+        return create_process_w(
+            lp_application_name,
+            lp_command_line,
+            lp_process_attributes,
+            lp_thread_attributes,
+            b_inherit_handles,
+            dw_creation_flags,
+            lp_environment,
+            lp_current_directory,
+            lp_startup_info,
+            lp_process_information,
+        );
+    };
 
     // When the updater "restarts" Discord, it doesn't seem to pass any arguments to the process.
     // So we can just check if the command contains "--" to make sure we hook the new Discord instance.

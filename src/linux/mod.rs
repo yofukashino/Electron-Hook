@@ -51,6 +51,12 @@ pub(crate) fn launch_flatpak(
         current_executable
     };
 
+    let host_library_path = library_path.strip_prefix("/run/host").unwrap_or(&library_path);
+    let library_dir = std::path::Path::new(host_library_path)
+        .parent()
+        .ok_or("Failed to get parent directory from library path")?
+        .to_string_lossy();
+
     let mut target = std::process::Command::new("flatpak");
 
     target.arg("run");
@@ -61,7 +67,7 @@ pub(crate) fn launch_flatpak(
     };
 
     target
-        .arg("--filesystem=host:ro") // allows us to read /usr/lib as /run/host/usr/lib
+        .arg(format!("--filesystem={library_dir}:ro")) // the hook library
         .arg(format!("--filesystem={}:ro", asar_dir)) // Read-only access to the ASAR dir
         .arg(format!("--filesystem={}:create", mod_entrypoint_dir)) // let the mod update itself...
         .arg(format!("--filesystem={}:ro", current_executable))

@@ -14,8 +14,9 @@
 //! so keep this in mind if you need to call the original file anywhere,
 //! as shown in this example.
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use electron_hook::asar::Asar;
+//! use electron_hook::paths::mod_artifact_dir;
 //!
 //! let mod_dir = mod_artifact_dir("moonlight");
 //!
@@ -34,15 +35,15 @@
 //! let asar = Asar::new()
 //!     .with_id("moonlight")
 //!     .with_template(template)
-//!     .with_mod_entrypoint(mod_dir)
+//!     .with_mod_entrypoint(mod_entrypoint.to_str().unwrap())
 //!     .create()
 //!     .unwrap();
 //!
 //! electron_hook::launch(
 //!     "/path/to/executable/Discord",
-//!     asar.path().to_str().unwrap(),
-//!     vec!["--pass-arguments-here"],
-//!     None, // Optional profile directory
+//!     "/path/to/electron-hook.so",
+//!     asar.to_str().unwrap(),
+//!     vec!["--pass-arguments-here".to_string()],
 //!     true, // Detach the process
 //! );
 //! ```

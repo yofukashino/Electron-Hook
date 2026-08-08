@@ -48,3 +48,98 @@ pub fn ensure_dir(path: std::path::PathBuf) -> std::path::PathBuf {
     }
     path
 }
+
+pub(crate) fn redirect_asar_path(
+    path: &str,
+    custom_asar: &str,
+    app_folder: Option<&str>,
+) -> Option<String> {
+    for sep in ['/', '\\'] {
+        let original = format!("resources{sep}_app.asar");
+        if path.contains(&original) {
+            return Some(path.replace(&format!("{sep}_app.asar"), &format!("{sep}app.asar")));
+        }
+    }
+
+    for sep in ['/', '\\'] {
+        let needle = match app_folder {
+            Some(folder) => format!("{folder}\\resources{sep}app.asar"),
+            None => format!("resources{sep}app.asar"),
+        };
+        if path.contains(&needle) {
+            return Some(custom_asar.to_string());
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redirect_asar_path;
+
+    #[test]
+    fn maps_original_asar_back_to_app_asar() {
+        assert_eq!(
+            redirect_asar_path("/opt/Discord/resources/_app.asar", "/tmp/mod.asar", None),
+            Some("/opt/Discord/resources/app.asar".to_string())
+        );
+        assert_eq!(
+            redirect_asar_path(
+                "C:\\Users\\me\\Discord\\resources\\_app.asar",
+                "C:\\tmp\\mod.asar",
+                None
+            ),
+            Some("C:\\Users\\me\\Discord\\resources\\app.asar".to_string())
+        );
+    }
+
+    #[test]
+    fn maps_app_asar_to_custom_asar() {
+        assert_eq!(
+            redirect_asar_path("/opt/Discord/resources/app.asar", "/tmp/mod.asar", None),
+            Some("/tmp/mod.asar".to_string())
+        );
+        assert_eq!(
+            redirect_asar_path(
+                "C:\\Users\\me\\Discord\\app-1.2.3\\resources\\app.asar",
+                "C:\\tmp\\mod.asar",
+                Some("app-1.2.3")
+            ),
+            Some("C:\\tmp\\mod.asar".to_string())
+        );
+    }
+
+    #[test]
+    fn windows_app_folder_restricts_the_redirect() {
+        assert_eq!(
+            redirect_asar_path(
+                "C:\\Users\\me\\Discord\\app-9.9.9\\resources\\app.asar",
+                "C:\\tmp\\mod.asar",
+                Some("app-1.2.3")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn unrelated_paths_are_untouched() {
+        assert_eq!(
+            redirect_asar_path("/opt/Discord/resources/asar", "/tmp/mod.asar", None),
+            None
+        );
+        assert_eq!(redirect_asar_path("/etc/hosts", "/tmp/mod.asar", None), None);
+    }
+
+    #[test]
+    fn _app_asar_takes_precedence_over_app_asar() {
+        assert_eq!(
+            redirect_asar_path(
+                "/opt/Discord/resources/_app.asar",
+                "/tmp/mod.asar",
+                None
+            ),
+            Some("/opt/Discord/resources/app.asar".to_string())
+        );
+    }
+}
