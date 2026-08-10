@@ -6,7 +6,7 @@
 
 fn make_package_json(wm_class: &Option<String>) -> String {
     if let Some(wm_class) = wm_class {
-        format!(r#"{{"main": "index.js", "name": "{wm_class}"}}"#)
+        format!(r#"{{"main": "index.js", "desktopName": "{wm_class}", "name": "{wm_class}"}}"#)
     } else {
         r#"{"main": "index.js"}"#.to_string()
     }
