@@ -170,3 +170,39 @@ unsafe extern "C" fn openat64(dirfd: i32, path: *const c_char, flags: i32, mode:
         None => ORIGINAL_OPENAT64(dirfd, path, flags, mode),
     }
 }
+
+type Dlopen = unsafe extern "C" fn(*const c_char, i32) -> *mut c_void;
+
+#[no_mangle]
+unsafe extern "C" fn dlopen(filename: *const c_char, flags: i32) -> *mut c_void {
+    use std::sync::LazyLock;
+    
+    static ORIGINAL_DLOPEN: LazyLock<Dlopen> = LazyLock::new(|| unsafe {
+        std::mem::transmute(dlsym(libc::RTLD_NEXT, c"dlopen".as_ptr()))
+    });
+
+    if filename.is_null() {
+        return ORIGINAL_DLOPEN(filename, flags);
+    }
+
+    
+
+    let Ok(path_str) = (unsafe { std::ffi::CStr::from_ptr(filename) }).to_str() else {
+        return ORIGINAL_DLOPEN(filename, flags);
+    };
+
+    match crate::paths::redirect_asar_path(
+        path_str,
+        &env::MODLOADER_ASAR_PATH,
+        env::CURRENT_APP_FOLDER.as_deref(),
+    ) {
+        Some(redirect_to) => {
+            let Ok(redirect_to_c) = std::ffi::CString::new(redirect_to) else {
+                return ORIGINAL_DLOPEN(filename, flags);
+            };
+
+            ORIGINAL_DLOPEN(redirect_to_c.as_ptr(), flags)
+        }
+        None => ORIGINAL_DLOPEN(filename, flags),
+    }
+}
