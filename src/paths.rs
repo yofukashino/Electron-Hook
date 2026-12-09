@@ -56,7 +56,7 @@ pub(crate) fn redirect_asar_path(
 ) -> Option<String> {
     for sep in ['/', '\\'] {
         let original = format!("resources{sep}_app.asar");
-        if path.contains(&original) {            
+        if path.contains(&original) {
             return Some(path.replace(&format!("{sep}_app.asar"), &format!("{sep}app.asar")));
         }
     }
