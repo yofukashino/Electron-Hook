@@ -15,7 +15,7 @@ pub(crate) fn launch_flatpak(
     // Otherwise, assume it's in /usr/lib, so prefix with /run/host/usr/lib
     let library_path = if library_path.starts_with("/home") {
         library_path.to_string()
-    } else if library_path.starts_with('/') {
+    } else if library_path.starts_with("/usr") {
         format!("/run/host{}", library_path)
     } else {
         let current_dir = std::env::current_dir().unwrap();
