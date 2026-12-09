@@ -184,9 +184,7 @@ unsafe extern "C" fn dlopen(filename: *const c_char, flags: i32) -> *mut c_void 
     if filename.is_null() {
         return ORIGINAL_DLOPEN(filename, flags);
     }
-
     
-
     let Ok(path_str) = (unsafe { std::ffi::CStr::from_ptr(filename) }).to_str() else {
         return ORIGINAL_DLOPEN(filename, flags);
     };
